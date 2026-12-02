@@ -1,0 +1,4 @@
+<view class="page">
+  <view class="title">{{title}}</view>
+  <view class="hint">Used to verify isolated WeChat DevTools instances.</view>
+</view>

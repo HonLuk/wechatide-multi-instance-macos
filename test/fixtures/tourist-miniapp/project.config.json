@@ -1,0 +1,13 @@
+{
+  "description": "wechatide-multi-instance integration fixture",
+  "projectname": "wechatide-multi-instance-fixture",
+  "appid": "touristappid",
+  "compileType": "miniprogram",
+  "miniprogramRoot": "./",
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "postcss": false,
+    "minified": false
+  }
+}

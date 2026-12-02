@@ -1,0 +1,16 @@
+.page {
+  min-height: 100vh;
+  padding: 48rpx;
+  box-sizing: border-box;
+}
+
+.title {
+  font-size: 44rpx;
+  font-weight: 600;
+}
+
+.hint {
+  margin-top: 20rpx;
+  color: #666666;
+  font-size: 28rpx;
+}

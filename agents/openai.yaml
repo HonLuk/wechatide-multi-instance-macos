@@ -1,0 +1,4 @@
+interface:
+  display_name: "微信开发者工具多实例"
+  short_description: "按微信账号维护 profile 池，租用并运行隔离的开发者工具实例"
+  default_prompt: "使用 $wechatide-multi-instance 先检查 profile 池；profile-001 是主账号预留槽，其他 profile 保持账号隔离，任务结束后释放。"

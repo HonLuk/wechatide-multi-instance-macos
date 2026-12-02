@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '*.*.*'
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validate tag and package version
+        id: version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag must be x.y.z or vx.y.z, got: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          package_version="$(node -p "require('./package.json').version")"
+          if [[ "$version" != "$package_version" ]]; then
+            echo "Tag version $version does not match package.json $package_version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build release
+        run: npm run release
+
+      - name: Prepare release assets
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          versioned="dist/wechatide-multi-instance-${VERSION}.zip"
+          stable="dist/wechatide-multi-instance-skill.zip"
+          test -f "$versioned"
+          cp "$versioned" "$stable"
+          (
+            cd dist
+            sha256sum \
+              "wechatide-multi-instance-${VERSION}.zip" \
+              "wechatide-multi-instance-skill.zip" \
+              > SHA256SUMS
+          )
+
+      - name: Validate skill archive
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          archive="dist/wechatide-multi-instance-${VERSION}.zip"
+          for file in \
+            SKILL.md \
+            LICENSE \
+            package.json \
+            package-lock.json \
+            scripts/wechatide-multi.mjs \
+            references/troubleshooting.md; do
+            unzip -Z1 "$archive" | grep -Fx "$file" >/dev/null
+          done
+          if unzip -Z1 "$archive" | grep -E '(^|/)(node_modules|test|dist)/' >/dev/null; then
+            echo "Release archive contains development-only files" >&2
+            exit 1
+          fi
+
+      - name: Validate npx skills installation
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          test_home="$(mktemp -d)"
+          archive="$PWD/dist/wechatide-multi-instance-${VERSION}.zip"
+          package_root="$(mktemp -d)"
+          unzip -q "$archive" -d "$package_root"
+          HOME="$test_home" npx -y skills add "$package_root" \
+            --global \
+            --agent codex \
+            --yes \
+            --copy
+          installed_dir="$test_home/.agents/skills/wechatide-multi-instance"
+          test -f "$installed_dir/SKILL.md"
+          (
+            cd "$installed_dir"
+            npm ci --ignore-scripts
+          )
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: WeChat DevTools Multi-Instance ${{ steps.version.outputs.version }}
+          body: |
+            ## WeChat DevTools Multi-Instance ${{ steps.version.outputs.version }}
+
+            Install with `npx skills`:
+
+            ```bash
+            npx skills add https://github.com/HonLuk/wechatide-multi-instance-macos/releases/download/${{ steps.version.outputs.version }}/wechatide-multi-instance-${{ steps.version.outputs.version }}.zip --global
+            ```
+
+            Or always use the latest release asset:
+
+            ```bash
+            npx skills add https://github.com/HonLuk/wechatide-multi-instance-macos/releases/latest/download/wechatide-multi-instance-skill.zip --global
+            ```
+
+            After installation, install runtime dependencies:
+
+            ```bash
+            cd ~/.agents/skills/wechatide-multi-instance
+            npm ci --ignore-scripts
+            ```
+
+            The release archive contains `SKILL.md`, `LICENSE`, runtime scripts,
+            references, and lockfiles. It does not contain `node_modules`, tests,
+            or build output.
+          files: |
+            dist/wechatide-multi-instance-${{ steps.version.outputs.version }}.zip
+            dist/wechatide-multi-instance-skill.zip
+            dist/SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

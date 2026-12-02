@@ -1,0 +1,8 @@
+{
+  "libVersion": "3.17.4",
+  "projectname": "wechatide-multi-instance-fixture",
+  "setting": {
+    "urlCheck": false,
+    "compileHotReLoad": true
+  }
+}
