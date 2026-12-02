@@ -340,37 +340,6 @@ npm run build
 dist/wechatide-multi-instance-<version>.zip
 ```
 
-### 发布新版本
-
-1. 更新 `package.json` 和 `package-lock.json` 中的版本号。
-2. 本地运行发布检查。
-3. 提交并推送代码。
-4. 创建与 `package.json` 完全一致的版本标签。
-
-标签可以是 `0.6.0` 或 `v0.6.0`：
-
-```bash
-git tag 0.6.0
-git push origin 0.6.0
-```
-
-GitHub Actions 会：
-
-- 运行语法检查和测试
-- 构建版本化 skill zip
-- 生成最新版固定文件名
-- 生成 `SHA256SUMS`
-- 验证 `npx skills add` 能正确安装
-- 创建 GitHub Release 并上传产物
-
-Release 资产：
-
-```text
-wechatide-multi-instance-<version>.zip
-wechatide-multi-instance-skill.zip
-SHA256SUMS
-```
-
 测试覆盖：
 
 - profile 租约和账号绑定
