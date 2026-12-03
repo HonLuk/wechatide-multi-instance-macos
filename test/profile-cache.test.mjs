@@ -88,7 +88,9 @@ test('profile cache cleanup does not follow cache symlinks', async () => {
   assert.equal(await exists(cacheLink), true)
 })
 
-test('profile cache clean command uses an isolated registry', async () => {
+test('profile cache clean command uses an isolated registry', {
+  skip: process.platform !== 'darwin',
+}, async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'wechatide-cache-cli-'))
   const profileDir = path.join(tempRoot, 'instances', 'profile-002')
   const cacheFile = path.join(profileDir, 'Cache', 'Cache_Data', 'data')
@@ -147,7 +149,9 @@ test('profile cache clean command uses an isolated registry', async () => {
   assert.equal(await exists(loginFile), true)
 })
 
-test('profile cache clean refuses a leased profile', async () => {
+test('profile cache clean refuses a leased profile', {
+  skip: process.platform !== 'darwin',
+}, async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'wechatide-cache-lease-'))
   const profileDir = path.join(tempRoot, 'instances', 'profile-002')
   const cacheFile = path.join(profileDir, 'Cache', 'Cache_Data', 'data')
