@@ -19,6 +19,7 @@ Run multiple isolated WeChat DevTools instances on macOS with account-bound prof
 - 登录二维码导出与两分钟自动轮询
 - 租约机制避免多个会话误用同一个 profile
 - 死租约清理、登录态检查和账号指纹冲突检测
+- 停止实例时自动清理可再生缓存，保留登录态和扩展运行时
 
 ## 环境要求
 
@@ -53,7 +54,7 @@ npx skills add \
 
 ```bash
 npx skills add \
-  https://github.com/HonLuk/wechatide-multi-instance-macos/releases/download/0.6.0/wechatide-multi-instance-0.6.0.zip \
+  https://github.com/HonLuk/wechatide-multi-instance-macos/releases/download/0.6.1/wechatide-multi-instance-0.6.1.zip \
   --global
 ```
 
@@ -187,7 +188,11 @@ ws://127.0.0.1:<automation-port>
 node scripts/wechatide-multi.mjs stop profile-002
 ```
 
-`stop` 会停止 skill 启动的实例并释放租约，但保留 profile 和登录态。下次启动同一 profile 不需要重新扫码。
+`stop` 会停止 skill 启动的实例、释放租约并清理可再生缓存，但保留 profile 和登录态。下次启动同一 profile 不需要重新扫码。需要保留编译缓存以加快下次启动时：
+
+```bash
+node scripts/wechatide-multi.mjs stop profile-002 --keep-cache
+```
 
 ## 多实例
 
@@ -210,6 +215,29 @@ node scripts/wechatide-multi.mjs extend profile-003
 
 扩展运行时包含 profile 级 `app.asar` 和 `app.asar.unpacked`，通常额外占用数百 MB 逻辑空间。使用 APFS 时可能通过 clone 减少实际磁盘复制。
 
+## 缓存清理
+
+先查看预计可释放空间：
+
+```bash
+node scripts/wechatide-multi.mjs profile cache clean profile-002 --dry-run
+```
+
+确认后执行：
+
+```bash
+node scripts/wechatide-multi.mjs profile cache clean profile-002
+```
+
+清理范围：
+
+- Chromium 的 `Cache`、`Code Cache`、`GPUCache` 和 shader cache
+- `WeappCompileCache`、trace 和模拟器 API 传输缓存
+- `WeappApplication` 下的旧安装包
+- `WeappLog`、编辑器日志和 `Crashpad`
+
+不会删除登录态、Cookies、`WeappLocalData`、项目配置、插件或 `WeappCode` 扩展运行时。命令只接受已停止且无租约的 profile。输出大小按文件逻辑大小统计，APFS clone 的实际物理释放可能更少。
+
 ## 常用命令
 
 | 命令 | 作用 |
@@ -218,8 +246,9 @@ node scripts/wechatide-multi.mjs extend profile-003
 | `profile list` | 查看账号绑定、登录状态和租约 |
 | `profile add` | 添加账号 profile |
 | `profile remove` | 删除未使用的 profile |
+| `profile cache clean` | 清理已停止 profile 的可再生缓存 |
 | `start` | 租用 profile 并启动实例 |
-| `stop` | 停止实例并释放租约 |
+| `stop` | 停止实例、释放租约并清理缓存 |
 | `status` | 查看进程、端口和登录状态 |
 | `verify` | 校验当前页面和设备尺寸 |
 | `env` | 输出实例端口和项目信息 |
@@ -348,6 +377,7 @@ dist/wechatide-multi-instance-<version>.zip
 - 登录二维码状态识别
 - 扩展运行时端口补丁
 - 实例容量计算
+- profile 缓存清理边界和 dry-run
 
 ## 项目结构
 

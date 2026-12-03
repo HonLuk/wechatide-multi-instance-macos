@@ -156,6 +156,12 @@ node scripts/wechatide-multi.mjs start \
 node scripts/wechatide-multi.mjs stop profile-001
 ```
 
+`stop` 停止实例、释放租约，并清理可再生缓存。需要保留编译缓存以加快下次启动时：
+
+```bash
+node scripts/wechatide-multi.mjs stop profile-001 --keep-cache
+```
+
 `--owner` 可显式指定；省略时依次使用 `CODEX_THREAD_ID`、`CODEX_SESSION_ID`。当前 owner 已有活动租约时，重复无名 `start` 继续使用同一 profile。
 
 ### 维护
@@ -163,10 +169,14 @@ node scripts/wechatide-multi.mjs stop profile-001
 ```bash
 node scripts/wechatide-multi.mjs profile list
 node scripts/wechatide-multi.mjs profile remove profile-001
+node scripts/wechatide-multi.mjs profile cache clean profile-002 --dry-run
+node scripts/wechatide-multi.mjs profile cache clean profile-002
 node scripts/wechatide-multi.mjs doctor
 ```
 
 删除前必须先停止并释放 profile。`doctor` 直接删除实际失效且无租约的过期 profile，主账号预留槽除外。
+
+`profile cache clean` 只处理已停止且无租约的 profile。它清理 Chromium 缓存、编译缓存、旧更新包、崩溃报告和运行日志；保留登录态、Cookies、项目配置、插件、`WeappLocalData` 和 `WeappCode` 扩展运行时。`--dry-run` 只统计可释放空间，不删除文件。统计值是文件逻辑大小，APFS clone 对应的实际物理释放可能更少。
 
 ## 显式实例与清理
 
@@ -211,9 +221,10 @@ node scripts/wechatide-multi.mjs verify <name> --json
 
 ```bash
 node scripts/wechatide-multi.mjs stop <name>
+node scripts/wechatide-multi.mjs stop <name> --keep-cache
 ```
 
-`stop` 只停止 skill 启动的实例，不删除 profile。对 `register` 登记的外部实例只释放租约，不关闭用户窗口。
+`stop` 只停止 skill 启动的实例，不删除 profile。默认清理可再生缓存，`--keep-cache` 可跳过。对 `register` 登记的外部实例只释放租约，不关闭用户窗口。仍在运行的原生外部实例不会清理缓存。
 
 ## 实例分配
 

@@ -8,8 +8,8 @@
 The tag can use either format:
 
 ```bash
-git tag 0.6.0
-git push origin 0.6.0
+git tag 0.6.1
+git push origin 0.6.1
 ```
 
 GitHub Actions will run checks and tests, build the skill archive, create

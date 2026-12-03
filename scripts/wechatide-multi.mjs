@@ -64,6 +64,7 @@ import {
   selectPoolProfile,
   summarizePool,
 } from './profile-pool.mjs'
+import { cleanProfileCaches } from './profile-cache.mjs'
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url))
 const skillRoot = path.resolve(scriptDirectory, '..')
@@ -295,6 +296,27 @@ function assertManagedProfile(paths, profileDir, { native = false } = {}) {
   if (defaultRoots.some((rootPath) => resolved === rootPath || resolved.startsWith(`${rootPath}${path.sep}`))) {
     throw new CliError('不能把实例 profile 指向默认开发者工具数据目录', EXIT_CODES.usage)
   }
+}
+
+function formatCacheSize(bytes) {
+  return formatBytes(Math.round(Number(bytes || 0) / 1024))
+}
+
+async function cleanStoppedProfileCaches(paths, instance, {
+  dryRun = false,
+} = {}) {
+  const runtime = await findInstanceRuntime(instance)
+  if (runtime.root) {
+    return {
+      skipped: true,
+      reason: 'running',
+      rootPid: runtime.root.pid,
+    }
+  }
+  assertManagedProfile(paths, instance.profileDir, {
+    native: isNativeProfile(instance),
+  })
+  return cleanProfileCaches(instance.profileDir, { dryRun })
 }
 
 async function createManagedInstance({
@@ -1311,9 +1333,65 @@ async function cmdProfile(flags, positionals) {
     }
   }
 
+  if (action === 'cache') {
+    if (positionals[1] !== 'clean' || !positionals[2]) {
+      throw new CliError(
+        'profile cache 用法：profile cache clean <profile> [--dry-run] [--json]',
+        EXIT_CODES.usage,
+      )
+    }
+    const name = normalizeInstanceName(positionals[2])
+    const releasePoolLock = await acquireProjectLock(paths, '__profile-pool__')
+    try {
+      const registry = await loadRegistry(paths)
+      const { instance } = requireInstance(registry, name)
+      if (!instance.pool) {
+        throw new CliError(`${name} 不是 profile 池实例`, EXIT_CODES.usage)
+      }
+      if (instance.lease) {
+        throw new CliError(
+          `清理缓存前先解除 ${name} 的租约：stop ${name}`,
+          EXIT_CODES.conflict,
+        )
+      }
+      const result = await cleanStoppedProfileCaches(paths, instance, {
+        dryRun: Boolean(flags['dry-run']),
+      })
+      if (result.skipped) {
+        throw new CliError(
+          `${name} 仍在运行，先执行 stop ${name}`,
+          EXIT_CODES.conflict,
+          { pid: result.rootPid },
+        )
+      }
+      const payload = {
+        name,
+        account: instance.account || null,
+        ...result,
+      }
+      if (flags.json) printJson(payload)
+      else {
+        const size = formatCacheSize(
+          flags['dry-run'] ? result.candidateBytes : result.freedBytes,
+        )
+        console.log(
+          `${flags['dry-run'] ? '可清理' : '已清理'} ${result.targets.length} 项，`
+          + `${flags['dry-run'] ? '预计释放' : '释放'} ${size}`,
+        )
+        for (const error of result.errors) {
+          console.log(`  清理失败 ${error.path}: ${error.message}`)
+        }
+      }
+      return result.errors.length > 0 ? EXIT_CODES.runtime : EXIT_CODES.success
+    } finally {
+      await releasePoolLock()
+    }
+  }
+
   throw new CliError(
     'profile 用法：profile list | profile add --account <name> | '
-    + 'profile bind <profile> --account <name> [--native --force] | profile remove <profile>',
+    + 'profile bind <profile> --account <name> [--native --force] | '
+    + 'profile remove <profile> | profile cache clean <profile> [--dry-run]',
     EXIT_CODES.usage,
   )
 }
@@ -2178,9 +2256,30 @@ async function cmdStop(flags, positionals) {
         flags,
       )
       if (instance.pool) {
+        if (result.reason !== 'native_external' && !flags['keep-cache']) {
+          try {
+            const cacheCleanup = await cleanStoppedProfileCaches(
+              paths,
+              instance,
+            )
+            if (!cacheCleanup.skipped) result.cacheCleanup = cacheCleanup
+          } catch (error) {
+            result.cacheCleanup = { error: error.message }
+          }
+        }
         releasePoolLease(instance)
         result.releasedLease = true
         releasedLease = true
+      } else if (result.reason !== 'native_external' && !flags['keep-cache']) {
+        try {
+          const cacheCleanup = await cleanStoppedProfileCaches(
+            paths,
+            instance,
+          )
+          if (!cacheCleanup.skipped) result.cacheCleanup = cacheCleanup
+        } catch (error) {
+          result.cacheCleanup = { error: error.message }
+        }
       }
       results.push(result)
     }
@@ -2196,6 +2295,13 @@ async function cmdStop(flags, positionals) {
               : result.reason}`,
         )
         if (result.releasedLease) console.log(`  已释放 profile 租约`)
+        if (result.cacheCleanup?.error) {
+          console.log(`  缓存清理失败: ${result.cacheCleanup.error}`)
+        } else if (result.cacheCleanup) {
+          console.log(
+            `  已清理缓存，释放 ${formatCacheSize(result.cacheCleanup.freedBytes)}`,
+          )
+        }
       })
     }
     return EXIT_CODES.success
@@ -2433,6 +2539,7 @@ function printHelp() {
   node scripts/wechatide-multi.mjs profile add --account <name> [--project <path>] [--device 390x844@3]
   node scripts/wechatide-multi.mjs profile bind <profile> --account <name>
   node scripts/wechatide-multi.mjs profile remove <profile>
+  node scripts/wechatide-multi.mjs profile cache clean <profile> [--dry-run] [--json]
   node scripts/wechatide-multi.mjs add <name> --project <path> [--device 390x844@3]
   node scripts/wechatide-multi.mjs register <name> --ide-port <port> --automation-port <port> [--project <path>]
   node scripts/wechatide-multi.mjs extend <name> [--minicode-port 32124 --minicode-fallback-port 33234]
@@ -2441,14 +2548,15 @@ function printHelp() {
   node scripts/wechatide-multi.mjs verify <name> [--json]
   node scripts/wechatide-multi.mjs env <name> [--shell]
   node scripts/wechatide-multi.mjs qr <name> [--output <path>] [--open] [--json]
-  node scripts/wechatide-multi.mjs stop <name|--all> [--force]
+  node scripts/wechatide-multi.mjs stop <name|--all> [--force] [--keep-cache]
 
 说明:
   - start 只租用 profile 管理中已绑定账号的 profile；空池或全占用时停止并提示。
   - profile 是账号身份的固定维护入口；空池或全占用时 start 会停止并提示添加账号。
   - profile-001 是主账号预留槽；普通方式打开的目标实例会被 start 自动接管并重启。
   - 同一账号使用稳定 accountKey 去重，不会创建第二个 profile。
-  - stop 停止实例并释放租约；profile 登录态和扩展运行时保留。
+  - stop 停止实例、释放租约并清理可再生缓存；--keep-cache 可跳过清理。
+  - profile cache clean 只清理已停止且无租约 profile 的缓存；登录态和扩展运行时保留。
   - doctor 默认只释放根进程已退出的死租约；--stale 另外清理超时租约，默认 24h。
   - add 只创建手工实例；账号 profile 必须通过 profile add 创建。
   - start 通过 cli auto 打开 liteMode 窗口并开启 Automator。

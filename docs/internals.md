@@ -100,6 +100,34 @@ macOS 上的 `--ide-http-port` 不能作为可靠判据。实测指定该参数�
   instances.json
 ```
 
+## Profile 缓存清理
+
+`profile cache clean <profile>` 只允许处理已停止且无租约的 profile。`stop` 在同一 profile 池锁内先停止实例，再清理缓存，最后释放租约，避免清理期间另一个会话重新租用同一个 profile。
+
+只删除以下可再生数据：
+
+- profile 根目录和 `Partitions/*` 下的 Chromium `Cache`、`Code Cache`、`GPUCache`、Dawn/GPU shader cache。
+- `<product-hash>/WeappCache/WeappCompileCache`
+- `<product-hash>/WeappCache/WeappTraceFiles`
+- `<product-hash>/WeappCache/WeappSimualtorSdkApiTransferData`
+- `<product-hash>/WeappCache/WeappApplication/*.pkg`
+- `<product-hash>/WeappLog`
+- `<product-hash>/Default/Editor/user-data/logs`
+- `Crashpad`
+
+必须保留：
+
+- `WeappLocalData/localstorage_*.json`：账号身份指纹和登录状态依据。
+- `Partitions/*/Cookies`、Local Storage、IndexedDB：WebView 登录与项目持久状态。
+- `WeappPlugin`、项目配置和插件数据。
+- `WeappCode`：扩展实例运行所需的 profile 级 minicode 运行时。
+
+清理实现只接受普通目录，不跟随 profile 或缓存目录符号链接。单项目标删除失败会记录错误并继续处理其他目标；命令返回运行时错误，但不会回滚已删除的缓存。
+
+`candidateBytes` 和 `freedBytes` 按文件逻辑大小累计。APFS clone 共享的物理块可能不会因为删除某个逻辑副本而立即释放，所以系统磁盘可用空间的增量可能更小。
+
+`stop --keep-cache` 可跳过默认清理。仍在运行的原生外部实例只释放租约，不执行缓存清理。
+
 ## CLI 为什么需要独立 HOME
 
 macOS CLI 把 `userDirPath` 固定在：
@@ -212,7 +240,7 @@ store.dispatch({
 
 登录成功后从 profile 的 `WeappLocalData/localstorage_*.json` 选择最新有效登录记录，计算 openid 的 SHA-256 前 32 位作为 `accountFingerprint`。同一指纹已绑定其他 profile 时状态转为 `conflict`，不纳入可用池。
 
-`stop` 只停止进程并清空 lease，不删除 profile。`doctor` 默认只释放根进程已退出的 lease。`doctor --stale` 才处理仍运行但超过阈值的 lease；无时长参数时阈值为 24 小时。
+`stop` 停止进程、清理可再生缓存并清空 lease，不删除 profile。`stop --keep-cache` 保留缓存。`doctor` 默认只释放根进程已退出的 lease。`doctor --stale` 才处理仍运行但超过阈值的 lease；无时长参数时阈值为 24 小时。
 
 `start` 自己也会清理死 lease，但不会清理活进程。`authStatus=expired` 且没有 lease/进程的自动 profile 会在 `doctor` 中直接删除 profile 目录和对应 CLI home，随后从 registry 删除。`conflict` 不自动删除，必须人工改绑或移除。
 

@@ -64,6 +64,8 @@ node scripts/wechatide-multi.mjs doctor --json
 | `profile-00x` 已被另一个 owner 占用 | 该 profile 仍绑定未释放租约 | 原任务执行 `stop profile-00x`；owner 失联时先运行默认 `doctor` 清死租约 |
 | 无名 `start` 总是新建 profile | 旧 profile 不是 `verified`，或待登录租约 owner 不同 | 查看 `status --json` 的 `profilePool`、`authStatus` 和 `lease`，不要强行共享 |
 | 活跃任务超过 24 小时需要清理 | `doctor` 默认不会停止仍运行的进程 | 显式运行 `doctor --stale` 或 `doctor --stale 8h` |
+| profile 占用空间过大 | 安装包、编译产物、Chromium 缓存和日志会持续累积 | 执行 `profile cache clean <profile> --dry-run` 查看，再执行清理；后续 `stop` 默认自动清理 |
+| 清理缓存提示 profile 正在运行或仍有租约 | 运行中的 Chromium 缓存不能安全删除 | 先执行 `stop <profile>`；stop 会释放租约并清理 |
 | CLI 始终连接旧端口 | profile 中的 `Default/.ide` 仍是崩溃前的值 | 确认目标进程和端口；更新失败时只重启对应实例，不要清默认 profile |
 | `实例 ... 是登记的外部实例` | 对 `register` 的外部实例执行停止 | 只能由用户关闭；脚本故意不碰外部实例 |
 | `实例 ... 未能正常退出` | IDE 没有响应 `quit` | 先确认没有未保存内容，再加 `--force` |
@@ -112,6 +114,7 @@ invalid credential, access_token is invalid or not latest
 
 - 每个繁忙实例通常占 1–4 GB RSS，并会因项目、插件和编译器继续增长。
 - 每个 profile 有独立缓存、插件、日志和模拟器数据。
+- `stop` 默认清理可再生缓存；需要保留编译缓存时加 `--keep-cache`。
 - 内存不足时先停止一个实例，不要通过提高超时掩盖卡顿。
 - profile 不应当放进仓库或同步盘。
 
