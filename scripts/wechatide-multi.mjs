@@ -208,24 +208,22 @@ async function deleteExpiredPoolProfiles(paths, registry, rows) {
 async function closeLoginPreviews(name) {
   if (process.platform !== 'darwin') return false
   const prefix = `${name}-login`
+  // AppleScript can launch Preview while loading its dictionary before reaching the running check.
   const script = `
-tell application "System Events"
-  set previewRunning to exists process "Preview"
-end tell
-if previewRunning then
-  tell application "Preview"
-    set documentNames to name of every document
-    repeat with documentIndex from (count of documentNames) to 1 by -1
-      set documentName to item documentIndex of documentNames
-      if documentName starts with "${prefix}" then
-        close document documentIndex saving no
-      end if
-    end repeat
-  end tell
-end if
+function run(args) {
+  const preview = Application('com.apple.Preview')
+  if (!preview.running()) return
+
+  // Close from the end because document indices shift after each close.
+  for (const document of preview.documents().reverse()) {
+    if (document.name().startsWith(args[0])) {
+      document.close({ saving: 'no' })
+    }
+  }
+}
 `
   try {
-    const result = await runCommand('/usr/bin/osascript', ['-e', script], {
+    const result = await runCommand('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, prefix], {
       timeoutMs: 2000,
       allowFailure: true,
     })
