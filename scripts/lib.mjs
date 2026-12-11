@@ -556,6 +556,79 @@ export async function runCommand(command, args, {
   })
 }
 
+// 构造 open -n 的启动参数。background 时加 -j 并传 WDT_HIDE_LITE=1：LaunchServices
+// 以隐藏状态启动，且 lite 窗口不显示也不激活（补丁见 package-hide.mjs）；
+// 普通启动显式传空值覆盖外部环境，避免误隐藏窗口。
+export function buildOpenArgs(appPath, appArgs, { background = false } = {}) {
+  return [
+    '-n',
+    ...(background ? ['-j', '--env', 'WDT_HIDE_LITE=1'] : ['--env', 'WDT_HIDE_LITE=']),
+    appPath,
+    '--args',
+    ...appArgs,
+  ]
+}
+
+// 读取当前前台应用名。取不到（无辅助功能权限等）返回 null，调用方按未记录处理，
+// 不让记录焦点失败拖垮启动。
+export async function getFrontmostApplicationName() {
+  if (process.platform !== 'darwin') return null
+  try {
+    const result = await runCommand('/usr/bin/osascript', [
+      '-e',
+      'tell application "System Events" to get name of first application process whose frontmost is true',
+    ], { timeoutMs: 2000, allowFailure: true })
+    const name = result.stdout.trim()
+    return result.code === 0 && name ? name : null
+  } catch {
+    return null
+  }
+}
+
+export async function getFrontmostApplicationPid() {
+  if (process.platform !== 'darwin') return null
+  try {
+    const result = await runCommand('/usr/bin/osascript', [
+      '-e',
+      'tell application "System Events" to get unix id of first application process whose frontmost is true',
+    ], { timeoutMs: 2000, allowFailure: true })
+    const pid = Number(result.stdout.trim())
+    return result.code === 0 && Number.isInteger(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
+}
+
+export async function getFrontmostWindowTitle() {
+  if (process.platform !== 'darwin') return null
+  try {
+    const result = await runCommand('/usr/bin/osascript', [
+      '-e',
+      'tell application "System Events" to get title of first window of first application process whose frontmost is true',
+    ], { timeoutMs: 2000, allowFailure: true })
+    const title = result.stdout.trim()
+    return result.code === 0 && title ? title : null
+  } catch {
+    return null
+  }
+}
+
+export async function activateApplicationByName(name) {
+  if (process.platform !== 'darwin' || !name) return false
+  // 应用名要进 AppleScript 字符串字面量，先去掉引号和控制字符，避免拼出额外语句。
+  const safeName = String(name).replace(/["\r\n]/g, '').trim()
+  if (!safeName) return false
+  try {
+    const result = await runCommand('/usr/bin/osascript', [
+      '-e',
+      'tell application "' + safeName + '" to activate',
+    ], { timeoutMs: 2000, allowFailure: true })
+    return result.code === 0
+  } catch {
+    return false
+  }
+}
+
 export function parseLastJsonObject(output) {
   const lines = String(output || '').split('\n').map((line) => line.trim()).filter(Boolean)
   for (let index = lines.length - 1; index >= 0; index -= 1) {

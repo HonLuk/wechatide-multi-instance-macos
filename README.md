@@ -15,6 +15,8 @@ Run multiple isolated WeChat DevTools instances on macOS with account-bound prof
 - 独立的登录态、项目配置、插件和缓存
 - 自动为第 3 个及以后实例准备扩展运行时
 - 通过 CDP 切换模拟器尺寸，不使用 Computer Use
+- start --background 后台启动，模拟器窗口不显示也不抢焦点
+- pin false / pin reset 手动打不置顶补丁或还原原版（不自动同步）
 - 每个实例拥有独立的 Automator WebSocket 端口
 - 登录二维码导出与两分钟自动轮询
 - 租约机制避免多个会话误用同一个 profile
@@ -247,13 +249,14 @@ node scripts/wechatide-multi.mjs profile cache clean profile-002
 | `profile add` | 添加账号 profile |
 | `profile remove` | 删除未使用的 profile |
 | `profile cache clean` | 清理已停止 profile 的可再生缓存 |
-| `start` | 租用 profile 并启动实例 |
+| `start` | 租用 profile 并启动实例；--background 不抢焦点 |
 | `stop` | 停止实例、释放租约并清理缓存 |
 | `status` | 查看进程、端口和登录状态 |
 | `verify` | 校验当前页面和设备尺寸 |
 | `env` | 输出实例端口和项目信息 |
 | `qr` | 导出登录二维码并轮询登录 |
 | `extend` | 手工准备扩展运行时 |
+| `pin` | false 打不置顶补丁 / reset 还原置顶原版 |
 
 查看完整参数：
 

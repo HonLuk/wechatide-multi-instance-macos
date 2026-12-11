@@ -9,7 +9,9 @@ import WebSocket from 'ws'
 import {
   EXIT_CODES,
   acquireProjectLock,
+  activateApplicationByName,
   assertPort,
+  buildOpenArgs,
   describeDevice,
   ensureDirectory,
   ensureCliHome,
@@ -20,10 +22,14 @@ import {
   findRootProcess,
   formatBytes,
   getDefaultPaths,
+  getFrontmostApplicationName,
+  getFrontmostApplicationPid,
+  getFrontmostWindowTitle,
   getInstanceCapacity,
   isTcpPortOpen,
   listProcessRows,
   loadRegistry,
+  md5Hex,
   normalizeInstanceName,
   parseCommandLine,
   parseDeviceSpec,
@@ -48,6 +54,8 @@ import {
   switchToQrLogin,
 } from './login-qr.mjs'
 import { prepareExtendedRuntime } from './minicode-runtime.mjs'
+import { detectPinMode, normalizePinMode, syncPackagePin } from './package-pin.mjs'
+import { syncHidePatches } from './package-hide.mjs'
 import { readAccountFingerprint } from './account-identity.mjs'
 import {
   accountKeyFor,
@@ -401,7 +409,7 @@ async function ensureTwoInstanceLimit(registry, targetName, rows) {
   }
 }
 
-async function launchManagedInstance(metadata, name, instance) {
+async function launchManagedInstance(metadata, name, instance, { background = false } = {}) {
   if (!isNativeProfile(instance)) await ensureDirectory(instance.profileDir)
   const args = [
     '--cli',
@@ -412,9 +420,10 @@ async function launchManagedInstance(metadata, name, instance) {
     `--app-session-id=${nativeSessionId(name, instance)}`,
   ]
 
+  // background 时 buildOpenArgs 会加 open -j，窗口隐藏启动（原因见 lib.mjs）。
   const child = spawn(
     '/usr/bin/open',
-    ['-n', metadata.appPath, '--args', ...args],
+    buildOpenArgs(metadata.appPath, args, { background }),
     { detached: true, stdio: 'ignore' },
   )
   child.unref()
@@ -676,7 +685,7 @@ async function waitForManagedStartup(name, instance, timeoutMs) {
   )
 }
 
-async function restartManagedInstance(metadata, name, instance, rootPid) {
+async function restartManagedInstance(metadata, name, instance, rootPid, { background = false } = {}) {
   if (rootPid) {
     try {
       process.kill(rootPid, 'SIGTERM')
@@ -694,7 +703,7 @@ async function restartManagedInstance(metadata, name, instance, rootPid) {
     } catch {}
   }
   await sleep(500)
-  await launchManagedInstance(metadata, name, instance)
+  await launchManagedInstance(metadata, name, instance, { background })
 }
 
 async function closeExternalNativeInstance(metadata, paths, name, instance, root) {
@@ -1613,6 +1622,184 @@ async function cmdExtend(flags, positionals) {
   }
 }
 
+async function ensureSwiftHelperBinary(sourceName) {
+  const sourcePath = path.join(scriptDirectory, sourceName)
+  let source
+  try {
+    source = await fs.readFile(sourcePath, 'utf8')
+  } catch {
+    return null
+  }
+  // 编译产物按源码内容哈希缓存到临时目录：源码没变就不重复编译，变了自动换新二进制。
+  const outputPath = path.join(
+    os.tmpdir(),
+    'wechatide-' + sourceName.replace(/.swift$/, '') + '-' + md5Hex(source).slice(0, 12),
+  )
+  if (await pathExists(outputPath)) return outputPath
+  try {
+    const result = await runCommand('/usr/bin/swiftc', ['-O', '-o', outputPath, sourcePath], {
+      timeoutMs: 120000,
+      allowFailure: true,
+    })
+    if (result.code !== 0) return null
+    await fs.chmod(outputPath, 0o755)
+    return outputPath
+  } catch {
+    return null
+  }
+}
+
+function ensureFocusGuardBinary() {
+  return ensureSwiftHelperBinary('focus-guard.swift')
+}
+
+async function startFocusGuard(instance) {
+  try {
+    const runtime = await findInstanceRuntime(instance)
+    const targetPid = runtime.root?.pid
+    const previousPid = await getFrontmostApplicationPid()
+    if (!targetPid || !previousPid || targetPid === previousPid) return null
+    const binary = await ensureFocusGuardBinary()
+    if (!binary) return null
+    const child = spawn(binary, [String(targetPid), String(previousPid)], {
+      detached: true,
+      stdio: 'ignore',
+    })
+    child.unref()
+    return child
+  } catch {
+    return null
+  }
+}
+
+async function listRuntimeAsarPaths(paths) {
+  // 同步范围：托管实例目录 + 注册表里每个 profile 的数据目录。
+  // native profile（如 profile-001）没有独立运行时副本时直接加载包内 asar，
+  // 包补丁天然覆盖它；若以后 IDE 在其目录生成 WeappCode 运行时副本，这里也能扫到并同步。
+  const roots = new Set()
+  try {
+    for (const profileName of await fs.readdir(paths.profilesRoot)) {
+      roots.add(path.join(paths.profilesRoot, profileName))
+    }
+  } catch {}
+  try {
+    const registry = await loadRegistry(paths)
+    for (const instance of Object.values(registry.instances || {})) {
+      if (instance.profileDir) roots.add(path.resolve(instance.profileDir))
+    }
+  } catch {}
+  const result = new Set()
+  for (const profileDir of roots) {
+    let productHashes
+    try {
+      productHashes = await fs.readdir(profileDir)
+    } catch {
+      continue
+    }
+    for (const productHash of productHashes) {
+      const versionsDir = path.join(profileDir, productHash, 'WeappCode', 'versions')
+      let versions
+      try {
+        versions = await fs.readdir(versionsDir)
+      } catch {
+        continue
+      }
+      for (const version of versions) {
+        const asarPath = path.join(versionsDir, version, 'app.asar')
+        if (await pathExists(asarPath)) result.add(asarPath)
+      }
+    }
+  }
+  return [...result].sort()
+}
+
+async function syncPackagePinLocked(paths, metadata, mode) {
+  const releasePinLock = await acquireProjectLock(paths, 'wechatide-package-pin')
+  try {
+    const runtimeAsarPaths = await listRuntimeAsarPaths(paths)
+    return await syncPackagePin({ mode, appAsarPath: metadata.appAsarPath, runtimeAsarPaths })
+  } catch (error) {
+    throw new CliError('同步置顶补丁失败: ' + error.message, EXIT_CODES.runtime)
+  } finally {
+    await releasePinLock()
+  }
+}
+
+async function detectBundlePinMode(appAsarPath) {
+  try {
+    return detectPinMode(await fs.readFile(appAsarPath))
+  } catch {
+    return 'unknown'
+  }
+}
+
+async function getTopWindowTitleViaGuard(previousPid) {
+  try {
+    const binary = await ensureFocusGuardBinary()
+    if (!binary || !previousPid) return null
+    const result = await runCommand(binary, ['--top-title', String(previousPid)], {
+      timeoutMs: 8000,
+      allowFailure: true,
+    })
+    const title = (result.stdout || '').trim()
+    return result.code === 0 && title ? title : null
+  } catch {
+    return null
+  }
+}
+
+async function getTopWindowViaGuard() {
+  try {
+    const binary = await ensureFocusGuardBinary()
+    if (!binary) return null
+    const result = await runCommand(binary, ['--top-window'], {
+      timeoutMs: 8000,
+      allowFailure: true,
+    })
+    if (result.code !== 0) return null
+    const [pidText, ...titleParts] = (result.stdout || '').split('\n')[0].split('\t')
+    const pid = Number(pidText)
+    const title = titleParts.join('\t').trim()
+    return Number.isInteger(pid) && pid > 0 && title ? { pid, title } : null
+  } catch {
+    return null
+  }
+}
+
+async function raisePreviousWindow(previousPid, windowTitle) {
+  try {
+    const binary = await ensureFocusGuardBinary()
+    if (!binary) return false
+    const result = await runCommand(binary, ['--raise', String(previousPid), windowTitle || ''], {
+      timeoutMs: 8000,
+      allowFailure: true,
+    })
+    return result.code === 0
+  } catch {
+    return false
+  }
+}
+
+async function syncHideForStart(paths, metadata, instance) {
+  const releaseLock = await acquireProjectLock(paths, 'wechatide-package-pin')
+  try {
+    const allRuntimePaths = await listRuntimeAsarPaths(paths)
+    const profileRoot = path.resolve(instance.profileDir) + path.sep
+    const runtimeAsarPaths = instance.extendedRuntime
+      ? allRuntimePaths.filter((filePath) => filePath.startsWith(profileRoot))
+      : []
+    const result = await syncHidePatches({
+      appAsarPath: metadata.appAsarPath,
+      runtimeAsarPaths,
+    })
+    return result.files.every((file) => file.status === 'patched' || file.status === 'already')
+  } catch {
+    return false
+  } finally {
+    await releaseLock()
+  }
+}
+
 async function armAutomation(metadata, paths, name, instance, flags) {
   if (!instance.project) {
     throw new CliError(`实例 ${name} 没有项目路径`, EXIT_CODES.usage)
@@ -1675,23 +1862,31 @@ async function armAutomation(metadata, paths, name, instance, flags) {
     return { reused: true, login: login.login }
   }
 
-  const result = await runInstanceCli(
-    metadata,
-    paths,
-    name,
-    instance,
-    [
-      'auto',
-      '--project',
-      instance.project,
-      '--auto-port',
-      String(instance.automationPort),
-      '--trust-project',
-      '--lang',
-      'zh',
-    ],
-    { timeoutMs: Number(flags.timeout || 90000), allowFailure: true },
-  )
+  // cli auto 开项目窗口时 IDE 会短暂激活自己。background 模式下先放本机守卫，
+  // 它一成为前台就立刻把前台还给启动 cli auto 前的应用，避免窗口先闪到最上面。
+  const focusGuard = flags.background ? await startFocusGuard(instance) : null
+  let result
+  try {
+    result = await runInstanceCli(
+      metadata,
+      paths,
+      name,
+      instance,
+      [
+        'auto',
+        '--project',
+        instance.project,
+        '--auto-port',
+        String(instance.automationPort),
+        '--trust-project',
+        '--lang',
+        'zh',
+      ],
+      { timeoutMs: Number(flags.timeout || 90000), allowFailure: true },
+    )
+  } finally {
+    focusGuard?.kill('SIGTERM')
+  }
   const combined = `${result.stdout}\n${result.stderr}`.trim()
   const cliFailed = result.code !== 0
     || /(^|\n)\[error\]/m.test(combined)
@@ -1870,8 +2065,37 @@ async function prepareStartTarget(flags, positionals) {
   }
 }
 
+async function cmdPin(flags, positionals) {
+  requireMacOS()
+  const mode = normalizePinMode(flags.pin !== undefined ? flags.pin : positionals[0])
+  if (!mode) {
+    throw new CliError('用法: pin false（打不置顶补丁）或 pin reset（还原置顶原版）；也可写 --pin false / --pin reset', EXIT_CODES.usage)
+  }
+  const paths = getDefaultPaths()
+  const metadata = await readAppMetadata(await resolveAppPath(flags.app))
+  const result = await syncPackagePinLocked(paths, metadata, mode)
+  if (flags.json) {
+    printJson(result)
+  } else {
+    console.log(mode === 'false'
+      ? '已打不置顶补丁（模拟器窗口默认不置顶）'
+      : '已还原置顶原版（模拟器窗口恢复置顶）')
+    for (const file of result.files) {
+      const label = file.status === 'already'
+        ? '已是目标状态，跳过'
+        : (mode === 'false' ? '已打补丁' : '已还原')
+      console.log(label + ': ' + file.path)
+    }
+  }
+  return EXIT_CODES.success
+}
+
 async function cmdStart(flags, positionals) {
   requireMacOS()
+  const pinMode = flags.pin === undefined ? null : normalizePinMode(flags.pin)
+  if (flags.pin !== undefined && !pinMode) {
+    throw new CliError('--pin 只接受 false（打不置顶补丁）或 reset（还原置顶原版）', EXIT_CODES.usage)
+  }
   const {
     paths,
     registry,
@@ -1890,8 +2114,26 @@ async function cmdStart(flags, positionals) {
   const rearmNeeded = Boolean(flags.force || projectChanged)
   const releaseProjectLock = await acquireProjectLock(paths, instance.project)
   let replacedExternalNative = null
+  // --background 只管启动瞬间不抢前台；cli auto 开项目窗口仍可能激活 IDE，
+  // 所以先记住原前台应用，结束时在 finally 里把它抢回来。
+  const background = Boolean(flags.background)
+  const previousFrontmost = background ? await getFrontmostApplicationName() : null
+  const previousFrontmostPid = background ? await getFrontmostApplicationPid() : null
+  // 恢复目标取显示器1（主显示器）当前桌面最上面的窗口：实例窗口落在显示器1，
+  // 用户在其他桌面/显示器工作时恢复它，能让显示器1 保持原样，不用再手动点回去。
+  const displayTopWindow = background ? await getTopWindowViaGuard() : null
+  const restoreTargetPid = displayTopWindow?.pid || previousFrontmostPid
+  let previousWindowTitle = displayTopWindow?.title || null
+  if (background && !previousWindowTitle && previousFrontmostPid) {
+    previousWindowTitle = (await getTopWindowTitleViaGuard(previousFrontmostPid))
+      || (await getFrontmostWindowTitle())
+  }
 
   try {
+    let hidePatchOk = false
+    if (pinMode) {
+      await syncPackagePinLocked(paths, metadata, pinMode)
+    }
     let existingRoot = null
     if (instance.managed !== false) {
       assertManagedProfile(paths, instance.profileDir, {
@@ -1947,7 +2189,10 @@ async function cmdStart(flags, positionals) {
 
     if (instance.managed !== false) {
       if (!existingRoot) {
-        await launchManagedInstance(metadata, name, instance)
+        if (background) {
+          hidePatchOk = await syncHideForStart(paths, metadata, instance)
+        }
+        await launchManagedInstance(metadata, name, instance, { background })
       }
       let startup = await waitForManagedStartup(
         name,
@@ -1972,6 +2217,7 @@ async function cmdStart(flags, positionals) {
           name,
           instance,
           startup.rootPid,
+          { background },
         )
         startup = await waitForManagedStartup(
           name,
@@ -2082,6 +2328,9 @@ async function cmdStart(flags, positionals) {
     result.pool = Boolean(instance.pool)
     result.authStatus = instance.authStatus || null
     result.windowMode = 'liteMode'
+    result.background = background
+    result.pinMode = await detectBundlePinMode(metadata.appAsarPath)
+    result.hideLite = Boolean(background && hidePatchOk)
     result.note = cdpAvailable || !instance.device
       ? 'cli auto 打开的 liteMode 窗口；模拟器尺寸通过实例 CDP 切换'
       : '原生实例已在运行但没有 CDP；仅完成 CLI/Automator 挂接'
@@ -2100,6 +2349,20 @@ async function cmdStart(flags, positionals) {
     await closeLoginPreviews(name)
     return EXIT_CODES.success
   } finally {
+    if (background && previousFrontmost) {
+      const currentFrontmost = await getFrontmostApplicationName()
+      // 只在前台变成了开发者工具进程时才抢回，用户中途切到其他应用时不动，避免反抢焦点。
+      // 优先按窗口恢复：只激活应用会把该应用所有窗口一起前置（如 Chrome 的 DevTools 窗口），
+      // 按启动前记录的窗口抬起，才能保证原来用的窗口在最上面；失败才回退为按应用激活。
+      if (currentFrontmost === 'Electron' && currentFrontmost !== previousFrontmost) {
+        const raised = restoreTargetPid
+          ? await raisePreviousWindow(restoreTargetPid, previousWindowTitle)
+          : false
+        if (!raised) {
+          await activateApplicationByName(previousFrontmost)
+        }
+      }
+    }
     await releaseProjectLock()
     if (releaseTargetPoolLock) await releaseTargetPoolLock()
   }
@@ -2541,7 +2804,8 @@ function printHelp() {
   node scripts/wechatide-multi.mjs add <name> --project <path> [--device 390x844@3]
   node scripts/wechatide-multi.mjs register <name> --ide-port <port> --automation-port <port> [--project <path>]
   node scripts/wechatide-multi.mjs extend <name> [--minicode-port 32124 --minicode-fallback-port 33234]
-  node scripts/wechatide-multi.mjs start [<name>] --project <path> [--device <name|WxH@DPR>] [--account <name>] [--owner <id>] [--force]
+  node scripts/wechatide-multi.mjs pin false|reset [--json]  （或 --pin false|reset）
+  node scripts/wechatide-multi.mjs start [<name>] --project <path> [--device <name|WxH@DPR>] [--account <name>] [--owner <id>] [--force] [--background] [--pin false|reset]
   node scripts/wechatide-multi.mjs status [<name>] [--json]
   node scripts/wechatide-multi.mjs verify <name> [--json]
   node scripts/wechatide-multi.mjs env <name> [--shell]
@@ -2558,6 +2822,8 @@ function printHelp() {
   - doctor 默认只释放根进程已退出的死租约；--stale 另外清理超时租约，默认 24h。
   - add 只创建手工实例；账号 profile 必须通过 profile add 创建。
   - start 通过 cli auto 打开 liteMode 窗口并开启 Automator。
+  - start --background 以 open -j 隐藏启动，cli auto 期间守卫前台，结束时恢复原前台应用，不抢焦点。
+  - pin false 给 /Applications 与现有扩展运行时打不置顶补丁，pin reset 还原置顶原版；start 不带 --pin 时不自动同步，包保持上次状态，start 带 --pin false|reset 时在启动前同步。
   - 托管实例的 IDE HTTP 端口由开发者工具启动后生成，脚本会自动发现。
   - qr 会从实例 CDP 导出当前二维码；--open 刷新并打开二维码后，会轮询登录状态最多 2 分钟。
   - 已扫码后 qr 不会刷新二维码；检测到桌面确认页时只提示用户手动确认，不替用户选择账号。
@@ -2588,6 +2854,9 @@ async function main() {
       return cmdRegister(flags, positionals)
     case 'extend':
       return cmdExtend(flags, positionals)
+    case 'pin':
+    case '--pin':
+      return cmdPin(flags, positionals)
     case 'start':
       return cmdStart(flags, positionals)
     case 'status':

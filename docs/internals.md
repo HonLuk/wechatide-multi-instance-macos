@@ -39,6 +39,29 @@ open -n /Applications/wechatwebdevtools.app --args \
 
 不要复制默认或已登录的托管 profile 来复用登录态。2026-12-01 实测完整克隆默认 profile 后，IDE 服务可以启动，但登录检查返回 `false`，`cli auto` 仍以 `code 10` 要求重新登录。
 
+## 模拟器窗口默认不置顶（本机手工补丁）
+
+lite 模式的模拟器子窗口默认是浮动层（CGWindow layer 3），会压在其他应用窗口上面。层面来源在 app.asar 里共四处：置顶状态初始值、创建窗口时的 alwaysOnTop 选项、窗口已存在时聚焦的强行置顶、pin 组件挂载时的强行置顶。
+
+2026-12-11 本机已对 /Applications/wechatwebdevtools.app/Contents/Resources/app.asar 和现有扩展运行时 asar 做等长字节替换（每处出现次数均为 1）：
+
+- this._alwaysOnTop=!!e.default.liteProject 改为 this._alwaysOnTop=!1 加空格填齐长度
+- setAlwaysOnTop(t.default.winId,!0) 改为 setAlwaysOnTop(t.default.winId,!1)
+- setAlwaysOnTop(W,!0) 改为 setAlwaysOnTop(W,!1)
+- alwaysOnTop:o.always_on_top||!1 改为 alwaysOnTop:!1 加空格填齐长度
+
+未重新签名：主程序 CodeSignature 不变，登录和钥匙串不受影响；codesign --verify 会报 sealed resource invalid，但启动和登录实测正常。新扩展运行时从已补丁的源 asar 复制，自动带这四处；开发者工具升级覆盖 /Applications 后需重打。工具栏的手动 pin 开关仍可用（调用的是运行时 setAlwaysOnTop 服务，未改）。
+
+备份：/tmp/wdt-original-backup.app（整包 APFS clone）、/tmp/wdt-runtime-backups/（含 manifest.txt 的运行时备份）。还原方法：整包换回备份，运行时 asar 按 manifest 覆盖回原文件。
+
+外部进程用 SkyLight 的 SLSSetWindowLevel 改层级实测无效（返回成功但层级立刻查仍为原值），不要走这条路。模式切换用 pin false / pin reset，不要手工改 asar；不带 --pin 启动时不自动同步，包保持上次切换后的状态。
+
+## 焦点
+
+2026-12-11 实测：open -n -j 隐藏启动能挡住启动瞬间的激活，但 cli auto 开项目窗口时 IDE 仍会短暂激活自己约 1.5 秒。start --background 用 -j 启动，并在 cli auto 期间运行本机守卫（scripts/focus-guard.swift 编译的二进制，产物按源码哈希缓存到临时目录）：IDE 一成为前台就立刻把前台还给 cli auto 前的应用，并抬起显示器1（主显示器）当前桌面最上面的窗口（实例窗口落在显示器1，恢复它能让显示器1 保持原样；按应用激活会切到该应用在其他桌面的窗口，如 Chrome 在桌面2 的 DevTools 窗口）；结束时同样仅当前台是 Electron 进程时按窗口恢复原前台应用，失败才回退为按应用激活。守卫编译或启动失败时静默降级为结束恢复，不影响启动本身。--background 启动前还会同步无头补丁（scripts/package-hide.mjs 重打包 asar，仅 lite 窗口的 show 受 WDT_HIDE_LITE 控制，普通启动显式传空值覆盖外部环境），并通过 open --env 传该变量，lite 窗口不显示也不激活；同步失败时回退到守卫恢复。
+
+
+
 ## 端口模型
 
 端口分成四类：

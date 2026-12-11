@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
+  buildOpenArgs,
   emptyRegistry,
   findElectronRootProcesses,
   findNativeProfileProcesses,
@@ -18,6 +19,17 @@ import {
   saveRegistry,
   validateRegistry,
 } from '../scripts/lib.mjs'
+
+test('buildOpenArgs adds -j only in background mode', () => {
+  assert.deepEqual(
+    buildOpenArgs('/Applications/x.app', ['--cli']),
+    ['-n', '--env', 'WDT_HIDE_LITE=', '/Applications/x.app', '--args', '--cli'],
+  )
+  assert.deepEqual(
+    buildOpenArgs('/Applications/x.app', ['--cli'], { background: true }),
+    ['-n', '-j', '--env', 'WDT_HIDE_LITE=1', '/Applications/x.app', '--args', '--cli'],
+  )
+})
 
 test('parseDeviceSpec supports named and custom devices', () => {
   assert.equal(parseDeviceSpec('iPhone 12/13 (Pro)'), 'iPhone 12/13 (Pro)')

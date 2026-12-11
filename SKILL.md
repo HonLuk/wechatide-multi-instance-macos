@@ -85,6 +85,7 @@ node scripts/wechatide-multi.mjs profile list --json
 ```bash
 node scripts/wechatide-multi.mjs profile add \
   --account "账号 A" \
+  --background \
   --project /absolute/miniapp/path \
   --device 390x844@3
 ```
@@ -131,10 +132,13 @@ node scripts/wechatide-multi.mjs qr profile-001 --open
 
 ### 租用和释放
 
+代理发起的 `start` 默认带 `--background`，不要裸启：lite 窗口不显示、不抢焦点、不动鼠标，Automator 照常工作。仅首次登录需要用户在桌面确认、或用户明确要求看窗口/手动调试时才不用 `--background`。
+
 自动选择一个空闲账号 profile：
 
 ```bash
 node scripts/wechatide-multi.mjs start \
+  --background \
   --project /absolute/miniapp/path \
   --device 390x844@3 \
   --json
@@ -145,10 +149,13 @@ node scripts/wechatide-multi.mjs start \
 ```bash
 node scripts/wechatide-multi.mjs start \
   --account "账号 A" \
+  --background \
   --project /absolute/miniapp/path \
   --device 390x844@3 \
   --json
 ```
+
+`--background` 会同步无头补丁并传 `WDT_HIDE_LITE=1`，lite 窗口不显示也不激活；结束时脚本还会把前台恢复到启动前记录的窗口。不带 `--background` 的普通启动窗口会到前台，只在需要用户看窗口或登录确认时用。置顶模式不自动同步：用独立命令 pin false 打不置顶补丁、pin reset 还原原版（也可写 --pin false / --pin reset）；start 带 --pin false|reset 时在启动前同步，不带时包保持上次状态。
 
 任务结束必须释放：
 

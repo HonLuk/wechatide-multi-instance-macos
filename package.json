@@ -1,6 +1,6 @@
 {
   "name": "wechatide-multi-instance",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "Manage isolated WeChat DevTools instances on macOS.",
@@ -15,11 +15,12 @@
   },
   "scripts": {
     "build": "node scripts/build-skill.mjs",
-    "check": "node --check scripts/lib.mjs && node --check scripts/wechatide-multi.mjs && node --check scripts/profile-pool.mjs && node --check scripts/account-identity.mjs && node --check scripts/profile-cache.mjs && node --check scripts/automator-session.mjs && node --check scripts/cdp-device.mjs && node --check scripts/login-qr.mjs && node --check scripts/minicode-runtime.mjs",
+    "check": "node --check scripts/lib.mjs && node --check scripts/wechatide-multi.mjs && node --check scripts/profile-pool.mjs && node --check scripts/account-identity.mjs && node --check scripts/profile-cache.mjs && node --check scripts/automator-session.mjs && node --check scripts/cdp-device.mjs && node --check scripts/login-qr.mjs && node --check scripts/minicode-runtime.mjs && node --check scripts/package-pin.mjs && node --check scripts/package-hide.mjs",
     "test": "node --test test/*.test.mjs",
     "release": "npm run check && npm test && npm run build"
   },
   "dependencies": {
+    "@electron/asar": "^4.3.4",
     "miniprogram-automator": "0.13.0",
     "ws": "8.18.3"
   }
